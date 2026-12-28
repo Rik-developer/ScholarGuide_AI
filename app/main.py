@@ -73,7 +73,7 @@ def list_schemes():
     conn.close()
     return {"schemes": rows}
 
-# ---------- RAG Guide ----------
+# ---------- RAG Guide (with fallback) ----------
 @app.post("/guide")
 def get_guide(request: ChatRequest):
     scheme_id = request.scheme_id
@@ -120,11 +120,58 @@ Instructions:
 Answer:
 """
 
-    model = genai.GenerativeModel("gemini-1.5-flash")
-    response = model.generate_content(prompt)
+    # Try Gemini API with fallback model names
+    ai_answer = None
+    for model_name in ["gemini-pro", "gemini-1.5-flash-latest", "gemini-1.5-pro"]:
+        try:
+            model = genai.GenerativeModel(model_name)
+            response = model.generate_content(prompt)
+            ai_answer = response.text
+            break
+        except Exception:
+            continue
+
+    # Fallback: if all AI models fail, generate a helpful static response
+    if ai_answer is None:
+        ai_answer = f"""
+## 📄 Application Guidance for {scheme['name']}
+
+### 🎓 Student Profile Summary
+- **Course:** {student.get('course_stream', 'N/A')}
+- **Percentage:** {student.get('percentage', 'N/A')}%
+- **Annual Income:** ₹{student.get('annual_income', 'N/A'):,}
+- **Category:** {student.get('category', 'N/A')}
+- **Domicile State:** {student.get('domicile_state', 'N/A')}
+- **Gender:** {student.get('gender', 'N/A')}
+
+### 📋 Document Checklist
+Based on the scheme guidelines, you will typically need:
+1. **Academic Documents:** Mark sheets, passing certificates, and transcripts
+2. **Identity Proof:** Aadhaar card, PAN card, or voter ID
+3. **Income Certificate:** Latest family income certificate issued by competent authority
+4. **Caste Certificate:** Valid category certificate (if applicable)
+5. **Domicile Certificate:** Proof of residence in {student.get('domicile_state', 'your state')}
+6. **Bank Passbook:** First page showing account number and IFSC code
+7. **Passport-size Photographs:** Recent photographs as per specifications
+8. **Admission Proof:** College admission letter or fee receipt
+
+### 📝 Step-by-Step Application Instructions
+1. Visit the official portal: {scheme.get('source_url', 'NSP or relevant state portal')}
+2. Register as a new user with your email and mobile number
+3. Fill in your academic, personal, and financial details accurately
+4. Upload all required documents in the specified format
+5. Review your application carefully before submission
+6. Submit before the deadline: {scheme.get('deadline', 'N/A')}
+7. Save the application reference number for future tracking
+
+### ⚠️ Note
+AI-generated guidance is temporarily unavailable. The above is a standard checklist based on common scholarship requirements. Please verify specific requirements on the official scheme portal.
+
+**Source:** {scheme['name']} — {scheme.get('source_url', 'Official Portal')}
+"""
 
     return ChatResponse(
-        answer=response.text,
+        answer=ai_answer,
         sources=[scheme["name"], scheme.get("source_url", "")]
     )
 
