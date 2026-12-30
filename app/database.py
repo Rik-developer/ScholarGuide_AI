@@ -1,16 +1,49 @@
-import sqlite3
-import os
+"""SQLite helpers for ScholarGuide AI.
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "scholarguide.db")
+One place for connections, schema creation and lightweight migrations.
+WAL is enabled once at init; every connection reuses it.
+"""
+import os
+import sqlite3
+from contextlib import contextmanager
+
+DB_PATH = os.environ.get(
+    "SCHOLARGUIDE_DB",
+    os.path.join(os.path.dirname(__file__), "..", "scholarguide.db"),
+)
+
 
 def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
+
+
+@contextmanager
+def db():
+    """Context manager yielding a connection, committing on success."""
+    conn = get_conn()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _columns(conn, table):
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
 
 def init_db():
     conn = get_conn()
     c = conn.cursor()
+    c.execute("PRAGMA journal_mode=WAL")
 
     c.execute("""
     CREATE TABLE IF NOT EXISTS students (
@@ -24,7 +57,8 @@ def init_db():
         domicile_state TEXT,
         gender TEXT,
         course_stream TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )
     """)
 
@@ -74,9 +108,25 @@ def init_db():
     )
     """)
 
+    # --- lightweight migrations -------------------------------------------
+    if "notes" not in _columns(conn, "applications"):
+        c.execute("ALTER TABLE applications ADD COLUMN notes TEXT DEFAULT ''")
+    if "updated_at" not in _columns(conn, "students"):
+        c.execute("ALTER TABLE students ADD COLUMN updated_at TEXT")
+        c.execute("UPDATE students SET updated_at = created_at WHERE updated_at IS NULL")
+
+    # --- indexes ----------------------------------------------------------
+    c.execute("CREATE INDEX IF NOT EXISTS idx_schemes_active ON schemes(is_active)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_schemes_provider ON schemes(provider)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_schemes_deadline ON schemes(deadline)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_applications_student ON applications(student_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_applications_scheme ON applications(scheme_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_students_email ON students(email)")
+
     conn.commit()
     conn.close()
     print("Database initialized at", DB_PATH)
+
 
 if __name__ == "__main__":
     init_db()
